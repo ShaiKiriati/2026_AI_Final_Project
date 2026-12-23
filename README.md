@@ -1,6 +1,8 @@
 # Read4D
 Interactive 4DSTEM reader that can read different formats of 4DSTEM datasets. Explore your scans before an after processing in real time!
 
+![Read4D Screenshot](Capture_Read4D.PNG)
+
 ## Supported data types (v2)
 
  - .h5, as saved by tomo4D (both slices and subvolumes)
