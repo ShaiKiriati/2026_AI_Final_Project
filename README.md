@@ -1,17 +1,20 @@
 # Read4D
-interactive 4DSTEM reader that can read different formats of 4DSTEM datasets
+Interactive 4DSTEM reader that can read different formats of 4DSTEM datasets. Explore your scans before an after processing in real time!
 
-## Supported data types
+## Supported data types (v2)
 
- - .h5, as saved by tomo4D (in v1, only slices, not volumes)
+ - .h5, as saved by tomo4D (both slices and subvolumes)
  - hdf5 (h5 master and numbered h5 data files) as saved by DECTRIS ARINA (both bslz4 and lz4)
 
-## features
+## Features
 
-- choose file to load
-- apply virtual detector (ring/disk) to diffraction to generate real-space image (by setting the numbers or by dragging)
-- move marker/area across the real-space image to display this area's averaged diffraction (by setting the numbers or by dragging)
-- change gamma, brightness/contrast and cutoffs for both images
+- Choose file to load
+- Apply virtual detector (ring/disk) to diffraction to generate real-space image (by setting the numbers or by dragging)
+- Move marker/area across the real-space image to display this area's averaged diffraction (by setting the numbers or by dragging)
+- Clean dead pixels, change gamma, brightness/contrast and cutoffs for the diffraction display
+- for tomo4D subvolumes: drag z scroller to move between slices
+- Display radial diffraction profile of the current ROI, linear/log scale
+- Can scroll to zoom in and out in both images, fit image to screen
 
 ## Version Guide
 |Version | 	Main changes|
