@@ -642,6 +642,62 @@ def profile_axis_data(radius, mean, x_limits=(None, None), y_limits=(None, None)
     return transformed, (xlo, xhi), (lo, hi)
 
 
+def profile_navigation_zone(rect, point, widget_size, tolerance=4.):
+    """Hit-test the plotted data and its two labeled axis strips.
+
+    rect is (left, top, right, bottom) in widget pixels. The small inward
+    tolerance makes the axis lines themselves easy to target.
+    """
+    left, top, right, bottom = rect
+    x, y = point
+    width, height = widget_size
+    if not (0 <= x <= width and 0 <= y <= height):
+        return None
+    if left <= x <= right and bottom-tolerance <= y <= height:
+        return 'x'
+    if 0 <= x <= left+tolerance and top <= y <= bottom:
+        return 'y'
+    if left <= x <= right and top <= y <= bottom:
+        return 'both'
+    return None
+
+
+def profile_navigate(ranges, zone, anchor=(.5, .5), factor=1.,
+                     drag=(0., 0.), log=False):
+    """Zoom about a fractional data coordinate and/or translate a view.
+
+    ranges are in plotted coordinates (log10 for log Y). drag is the mouse
+    displacement as fractions of the plot width and height, positive right
+    and down. Return limits in physical units, freezing the untouched axis
+    at its currently displayed range so single-axis navigation is exact.
+    Radius cannot go below zero; at that boundary translate rather than
+    shrink the interval. No data or profile values are modified.
+    """
+    if zone not in ('x', 'y', 'both') or not math.isfinite(factor) or factor <= 0:
+        raise ValueError('Invalid navigation request.')
+    def change(bounds, fraction, shift):
+        a, b = bounds
+        span = b-a
+        if factor == 1.:
+            return a+shift*span, b+shift*span
+        fraction = min(1., max(0., fraction))
+        center = a+span*fraction
+        return center-span*fraction*factor+shift*span, center+span*(1-fraction)*factor+shift*span
+    x, y = ranges
+    if zone in ('x', 'both'):
+        a, b = change(x, anchor[0], -drag[0])
+        if a < 0:
+            b -= a
+            a = 0.
+        x = (a, b)
+    if zone in ('y', 'both'):
+        y = change(y, anchor[1], drag[1])
+    if log:
+        y = tuple(10.**v for v in y)
+    validate_profile_limits(x, y, log)
+    return tuple(x), tuple(y)
+
+
 def clip_profile_segment(a, b, x_range, y_range):
     """Clip a line segment to the visible data rectangle before Qt mapping."""
     t0, t1 = 0., 1.
@@ -869,6 +925,50 @@ def make_gui_classes():
     CTRL = Qt.KeyboardModifier.ControlModifier
     ALT = Qt.KeyboardModifier.AltModifier
     ACCENT = {'real': '#f5b65b', 'diff': '#55d6e8'}
+    # Explanatory hover help. Shared labels use the same text as their inputs.
+    tooltips = {
+        'Open HDF5': 'Open a tomo4D slice/subvolume or ARINA master HDF5 file. Choose a loading/cache mode after selecting the file. (Ctrl+O)',
+        'Demo': 'Create and open a small synthetic 4D-STEM dataset to try Read4D without experimental data.',
+        'Export arrays': 'Save the current raw real-space and diffraction arrays, ROI and detector geometry (and Z index for volumes) to a NumPy .npz file. Not a screenshot. (Ctrl+S)',
+        'Cancel': 'Cancel current loading, radial-cache building or image calculations. Previously completed images may remain visible.',
+        'Cache manager': 'Delete inactive persistent decompressed SSD caches in the current cache folder. The current cache and original HDF5 files are not deleted.',
+        'Build radial cache': 'Precalculate exact radial integrals at the current detector center and Z slice to accelerate radius changes. Requires RAM/SSD caching and additional memory.',
+        'Inspector': 'Show or hide the settings sidebar to give the image viewers more room. (Ctrl+I)',
+        'Full screen': 'Toggle full-screen view. Press F11 again to return to the maximized window.',
+        'Pan': 'Enable image navigation: left-drag to move the displayed image without changing the ROI or detector. Turn off to edit selections. Middle-drag also pans.',
+        'Fit': 'Reset image zoom and pan so the entire image fits in the viewer. Does not change the selection.',
+        'Tone curve': 'Open the diffraction display section and scroll to the interactive intensity transfer curve.',
+        'Hide': 'Hide the inspector to enlarge the image workspace. Reopen with Inspector or Ctrl+I.',
+        '01  Scan region': 'Expand or collapse the real-space ROI settings. The diffraction image is averaged over this rectangle.',
+        '02  Virtual detector': 'Expand or collapse the disk/ring detector settings used to calculate the real-space image.',
+        '03  Diffraction pixel cleaning': 'Expand or collapse the optional hot/dead pixel correction settings.',
+        '04  Diffraction display': 'Expand or collapse the tone curve and numerical diffraction display adjustments.',
+        'Mouse controls': 'Expand or collapse the reference for image selection, zoom and pan gestures.',
+        'X': 'Horizontal coordinate of the top-left ROI pixel, relative to the saved scan (zero-based).',
+        'Y': 'Vertical coordinate of the top-left ROI pixel, relative to the saved scan (zero-based).',
+        'Width': 'Number of scan pixels included horizontally in the ROI.',
+        'Height': 'Number of scan pixels included vertically in the ROI.',
+        'Whole scan': 'Select the entire current XY scan and average all its diffraction patterns.',
+        'Center X': 'Horizontal center of the virtual detector in diffraction pixels (zero-based; fractional values allowed). Also sets the radial-profile center.',
+        'Center Y': 'Vertical center of the virtual detector in diffraction pixels (zero-based; fractional values allowed). Also sets the radial-profile center.',
+        'Inner R': 'Inner detector radius in diffraction pixels. Zero gives a disk; a positive value excludes the central region.',
+        'Outer R': 'Outer detector radius in diffraction pixels. Must be greater than the inner radius.',
+        'Full detector': 'Center a disk on the diffraction image and enlarge it to include all diffraction pixels in the real-space sum.',
+        'Threshold': 'Sensitivity of isolated hot/dead pixel detection. Lower values clean more aggressively and may remove genuine sharp Bragg spots; higher values are more conservative.',
+        'Low': 'Lower display cutoff, in percentiles or raw intensity units according to the selected mode. Maps to black before brightness, contrast and gamma are applied.',
+        'High': 'Upper display cutoff, in percentiles or raw intensity units according to the selected mode. Maps to white before brightness, contrast and gamma are applied.',
+        'Gamma': 'Nonlinear display adjustment. Below 1 brightens weak signals and midtones; above 1 darkens them. 1 is neutral.',
+        'Brightness': 'Add an offset to normalized display intensity before clipping and gamma. Positive brightens, negative darkens; 0 is neutral.',
+        'Contrast': 'Scale normalized display intensity around its midpoint. Above 1 increases contrast; below 1 reduces it. 1 is neutral.',
+        'Fit levels': 'Zoom the tone-curve graph around the current intensity cutoffs for finer control. Does not change the diffraction image.',
+        'Full range': 'Show the entire finite diffraction intensity range on the tone-curve graph. Does not reset the display cutoffs.',
+        'Reset display': 'Restore default diffraction display settings: percentile cutoffs 1 and 99.5, gamma 1, brightness 0 and contrast 1. Raw data are unchanged.',
+        'Radius minimum (px)': 'Lower visible radius in diffraction pixels. Must be nonnegative. Leave blank for automatic scaling.',
+        'Radius maximum (px)': 'Upper visible radius in diffraction pixels. Must be positive and greater than the minimum. Leave blank for automatic scaling.',
+        'Intensity minimum': 'Lower visible mean intensity in original units, not its logarithm. Must be positive in log mode. Leave blank for automatic scaling over visible radii.',
+        'Intensity maximum': 'Upper visible mean intensity in original units, not its logarithm. Must be positive in log mode. Leave blank for automatic scaling over visible radii.',
+        'Browse': 'Choose a local SSD folder with enough free space for the uncompressed dataset. Avoid network drives for best performance.',
+    }
 
     class ImageView(W.QWidget):
         changed = C.Signal(object)
@@ -877,6 +977,12 @@ def make_gui_classes():
         def __init__(self, kind):
             super().__init__()
             self.kind = kind
+            navigation = '\nWheel: zoom at cursor. Middle-drag or Alt+left-drag: pan. Pan mode: left-drag to pan; double-click to fit.'
+            self.setToolTip((
+                'Scan ROI: left-drag outside the rectangle to draw, inside to move, or at a corner to resize. Ctrl+left-drag redraws; right-drag moves the ROI.'
+                if kind == 'real' else
+                'Virtual detector: drag the center/interior to move or a ring edge to resize. Click outside to reposition the center. Right-drag sets outer radius; Shift+right-drag sets inner radius.'
+            ) + navigation)
             self.shape = None
             self.geometry_value = None
             self.raw = None
@@ -1091,18 +1197,29 @@ def make_gui_classes():
             self.y_limits = {False: (None, None), True: (None, None)}
             self.plot_rect = None
             self.plot_ranges = None
+            self.navigation_drag = None
+            self.setMouseTracking(True)
             self.axes_button = W.QToolButton(self, text='Axes...')
             self.axes_button.setToolTip('Set radius/intensity limits. Blank = automatic. Double-click plot to reset.')
             self.axes_button.clicked.connect(self.edit_axes)
+            self.fit_button = W.QToolButton(self, text='Fit')
+            self.fit_button.setToolTip('Restore automatic radius and intensity limits.')
+            self.fit_button.clicked.connect(self.reset_axes)
             self.setMinimumHeight(130)
             self.setMinimumWidth(120)
             self.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Expanding)
 
         def set_profile(self, profile, detector, note=''):
             self.profile, self.detector, self.note = profile, detector, note
+            if profile is None:
+                self.navigation_drag = None
+                self.plot_rect = self.plot_ranges = None
+                self.unsetCursor()
             self.update()
 
         def set_log_intensity(self, enabled):
+            self.navigation_drag = None
+            self.unsetCursor()
             self.log_intensity = bool(enabled)
             self.update()
 
@@ -1115,6 +1232,8 @@ def make_gui_classes():
             self.update()
 
         def reset_axes(self):
+            self.navigation_drag = None
+            self.unsetCursor()
             self.x_limits = (None, None)
             self.y_limits = {False: (None, None), True: (None, None)}
             self.update()
@@ -1122,6 +1241,8 @@ def make_gui_classes():
         def resizeEvent(self, event):
             size = self.axes_button.sizeHint()
             self.axes_button.setGeometry(max(0, self.width()-size.width()-6), 2, size.width(), 23)
+            fit_size = self.fit_button.sizeHint()
+            self.fit_button.setGeometry(max(0, self.axes_button.x()-fit_size.width()-4), 2, fit_size.width(), 23)
             super().resizeEvent(event)
 
         def edit_axes(self):
@@ -1136,7 +1257,9 @@ def make_gui_classes():
             for label, value in zip(('Radius minimum (px)', 'Radius maximum (px)', 'Intensity minimum', 'Intensity maximum'), (*self.x_limits, *self.y_limits[self.log_intensity])):
                 field = W.QLineEdit('' if value is None else repr(value))
                 field.setPlaceholderText('Auto')
+                field.setToolTip(tooltips[label])
                 form.addRow(label, field)
+                form.labelForField(field).setToolTip(tooltips[label])
                 fields.append(field)
             layout.addLayout(form)
             if self.log_intensity:
@@ -1160,43 +1283,120 @@ def make_gui_classes():
                 dialog.accept()
             buttons.accepted.connect(apply)
             buttons.rejected.connect(dialog.reject)
+            buttons.button(W.QDialogButtonBox.StandardButton.Reset).setToolTip('Restore automatic radius and intensity limits for both linear and log scales, then close this dialog.')
+            buttons.button(W.QDialogButtonBox.StandardButton.Ok).setToolTip('Apply the entered axis limits. Blank fields remain automatic.')
+            buttons.button(W.QDialogButtonBox.StandardButton.Cancel).setToolTip('Close without changing the axis limits.')
             buttons.button(W.QDialogButtonBox.StandardButton.Reset).clicked.connect(reset)
             dialog.resize(390, dialog.sizeHint().height())
             dialog.exec()
 
+        def navigation_zone(self, point):
+            if self.plot_rect is None or self.plot_ranges is None or self.profile is None:
+                return None
+            r = self.plot_rect
+            return profile_navigation_zone((r.left(), r.top(), r.right(), r.bottom()),
+                                           (point.x(), point.y()), (self.width(), self.height()))
+
+        def current_ranges(self):
+            # Wheel events may arrive faster than Qt repaints. Resolve from
+            # current limits, not the ranges saved by the last paint event.
+            _, x, y = profile_axis_data(self.profile[0], self.profile[1], self.x_limits,
+                                        self.y_limits[self.log_intensity], self.log_intensity)
+            return x, y
+
+        def navigation_cursor(self, point):
+            zone = self.navigation_zone(point)
+            shapes = {'both': Qt.CursorShape.OpenHandCursor,
+                      'x': Qt.CursorShape.SizeHorCursor,
+                      'y': Qt.CursorShape.SizeVerCursor}
+            if zone is None:
+                self.unsetCursor()
+            else:
+                self.setCursor(shapes[zone])
+
         def wheelEvent(self, event):
-            if self.plot_rect is None or self.plot_ranges is None or not self.plot_rect.contains(event.position()):
+            zone = self.navigation_zone(event.position())
+            if zone is None:
                 event.ignore()
                 return
+            if self.navigation_drag is not None:
+                event.accept()
+                return
             steps = event.angleDelta().y()/120
+            if not steps:
+                steps = event.pixelDelta().y()/120
             if not steps:
                 event.ignore()
                 return
             factor = 1.25**float(np.clip(-steps, -10, 10))
             rect = self.plot_rect
-            (xlo, xhi), (lo, hi) = self.plot_ranges
             fx = (event.position().x()-rect.left())/rect.width()
             fy = (rect.bottom()-event.position().y())/rect.height()
-            def zoom(a, b, f):
-                center = a+(b-a)*f
-                return center+(a-center)*factor, center+(b-center)*factor
-            modifiers = event.modifiers()
-            x_limits, y_limits = self.x_limits, self.y_limits[self.log_intensity]
             try:
-                if not (modifiers & CTRL):
-                    a, b = zoom(xlo, xhi, fx)
-                    x_limits = (max(0., a), b)
-                if not (modifiers & SHIFT):
-                    a, b = zoom(lo, hi, fy)
-                    y_limits = (10.**a, 10.**b) if self.log_intensity else (a, b)
-                self.set_axis_limits(x_limits, y_limits)
+                limits = profile_navigate(self.current_ranges(), zone, (fx, fy),
+                                          factor, log=self.log_intensity)
+                self.set_axis_limits(*limits)
             except (ValueError, OverflowError):
-                pass  # Ignore zoom beyond representable numeric ranges.
+                pass  # Ignore navigation beyond representable numeric ranges.
             event.accept()
 
+        def mousePressEvent(self, event):
+            zone = self.navigation_zone(event.position())
+            if zone is None or event.button() not in (L, M):
+                super().mousePressEvent(event)
+                return
+            try:
+                ranges = self.current_ranges()
+            except (ValueError, OverflowError):
+                event.ignore()
+                return
+            self.navigation_moved = False
+            self.navigation_drag = (zone, event.position(), ranges,
+                                    self.plot_rect.width(), self.plot_rect.height(), event.button())
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+
+        def move_navigation(self, point):
+            zone, origin, ranges, width, height, button = self.navigation_drag
+            delta = point-origin
+            moved = ((zone in ('x', 'both') and delta.x() != 0) or
+                     (zone in ('y', 'both') and delta.y() != 0))
+            if not moved and not self.navigation_moved:
+                return
+            self.navigation_moved = True
+            try:
+                limits = profile_navigate(ranges, zone, drag=(delta.x()/width, delta.y()/height),
+                                          log=self.log_intensity)
+                self.set_axis_limits(*limits)
+            except (ValueError, OverflowError):
+                pass
+
+        def mouseMoveEvent(self, event):
+            if self.navigation_drag is not None:
+                self.move_navigation(event.position())
+                event.accept()
+            else:
+                self.navigation_cursor(event.position())
+                super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event):
+            if self.navigation_drag is not None and event.button() == self.navigation_drag[-1]:
+                self.move_navigation(event.position())
+                self.navigation_drag = None
+                self.navigation_cursor(event.position())
+                event.accept()
+            else:
+                super().mouseReleaseEvent(event)
+
+        def leaveEvent(self, event):
+            if self.navigation_drag is None:
+                self.unsetCursor()
+            super().leaveEvent(event)
+
         def mouseDoubleClickEvent(self, event):
-            if event.button() == L:
+            if event.button() == L and self.navigation_zone(event.position()) is not None:
                 self.reset_axes()
+                self.navigation_cursor(event.position())
                 event.accept()
             else:
                 super().mouseDoubleClickEvent(event)
@@ -1208,7 +1408,7 @@ def make_gui_classes():
             p.setRenderHint(G.QPainter.RenderHint.Antialiasing, True)
             p.setPen(G.QColor('#a9b8ca'))
             title = 'RADIAL MEAN INTENSITY' + (' (LOG)' if self.log_intensity else '') + (' | '+self.note if self.note else '')
-            title_width = max(1, self.width()-self.axes_button.width()-24)
+            title_width = max(1, self.fit_button.x()-14)
             p.drawText(C.QRectF(10, 3, title_width, 20),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, title_width))
@@ -1493,6 +1693,7 @@ def make_gui_classes():
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(5)
             self.header = W.QToolButton(text=title, checkable=True, checked=expanded)
+            self.header.setToolTip(tooltips[title])
             self.header.setObjectName('section')
             self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             self.header.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
@@ -1554,6 +1755,7 @@ def make_gui_classes():
 
         def button(self, text, callback, primary=False):
             b = W.QPushButton(text)
+            b.setToolTip(tooltips[text])
             if primary:
                 b.setObjectName('primary')
             b.clicked.connect(callback)
@@ -1568,6 +1770,7 @@ def make_gui_classes():
             toolbar.addSeparator()
             for text, cb, key in [('Open HDF5', self.open_file, 'Ctrl+O'), ('Demo', self.demo, None), ('Export arrays', self.save_arrays, 'Ctrl+S'), ('Cancel', self.cancel_jobs, None), ('Cache manager', self.manage_cache, None), ('Build radial cache', self.rebuild_radial, None)]:
                 a = G.QAction(text, self)
+                a.setToolTip(tooltips[text])
                 if key: a.setShortcut(G.QKeySequence(key))
                 a.triggered.connect(cb)
                 toolbar.addAction(a)
@@ -1575,8 +1778,10 @@ def make_gui_classes():
             spacer.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Preferred)
             toolbar.addWidget(spacer)
             self.inspector_action = G.QAction('Inspector', self, checkable=True, checked=True)
+            self.inspector_action.setToolTip(tooltips['Inspector'])
             toolbar.addAction(self.inspector_action)
             fullscreen = G.QAction('Full screen', self, checkable=True)
+            fullscreen.setToolTip(tooltips['Full screen'])
             fullscreen.setShortcut(G.QKeySequence('F11'))
             fullscreen.toggled.connect(lambda on: self.showFullScreen() if on else self.showMaximized())
             toolbar.addAction(fullscreen)
@@ -1614,10 +1819,11 @@ def make_gui_classes():
                 row.addStretch()
                 view = self.views[k] = ImageView(k)
                 pan = W.QToolButton(text='Pan', checkable=True)
+                pan.setToolTip(tooltips['Pan'])
                 pan.toggled.connect(lambda on, v=view: self.set_pan(v, on))
                 if k == 'diff':
                     self.clean_toggle = W.QToolButton(text='Clean pixels', checkable=True)
-                    self.clean_toggle.setToolTip('Toggle burned-pixel cleaning (display only). Threshold is in the inspector.')
+                    self.clean_toggle.setToolTip('Toggle isolated hot/dead pixel correction for the diffraction display and radial profile. Raw arrays and detector sums are unchanged. Adjust Threshold in the inspector.')
                     row.addWidget(self.clean_toggle)
                     self.profile_toggle = W.QToolButton(text='Radial', checkable=True)
                     self.profile_toggle.setToolTip('Show radial mean intensity below diffraction. Center follows the virtual detector.')
@@ -1663,7 +1869,7 @@ def make_gui_classes():
                     self.diff_split.setChildrenCollapsible(False)
                     self.diff_split.addWidget(view)
                     self.profile_plot = RadialPlot()
-                    self.profile_plot.setToolTip('Mean intensity in 1-pixel annuli. Wheel: zoom both axes; Shift: radius only; Ctrl: intensity only. Double-click: reset axes. Dashed amber lines mark detector radii.')
+                    self.profile_plot.setToolTip('Mean intensity in 1-pixel annuli. Wheel over graph: zoom both axes at cursor. Wheel over axis: zoom that axis only. Left or middle drag: pan graph or axis. Fit or double-click: reset axes. Dashed amber lines mark detector radii.')
                     self.diff_split.addWidget(self.profile_plot)
                     self.diff_split.setStretchFactor(0, 3)
                     self.diff_split.setStretchFactor(1, 1)
@@ -1723,6 +1929,9 @@ def make_gui_classes():
             side.addWidget(detector_section)
             self.det_kind = W.QComboBox()
             self.det_kind.addItems(['Disk (BF)', 'Ring (DF)'])
+            self.det_kind.setToolTip('Choose a filled disk (virtual bright field) or an annulus (virtual dark field). The real-space image sums the selected diffraction pixels.')
+            self.det_kind.setItemData(0, 'Filled disk: include all pixels from the center to the outer radius.', Qt.ItemDataRole.ToolTipRole)
+            self.det_kind.setItemData(1, 'Annulus: include pixels between the inner and outer radii.', Qt.ItemDataRole.ToolTipRole)
             detector_section.form.addWidget(self.det_kind)
             self.det_fields = self.fields(detector_section.form, [('Center X', 0), ('Center Y', 0), ('Inner R', 0), ('Outer R', 1)], False, self.apply_detector)
             self.det_fields[2].setMinimum(0.)
@@ -1732,6 +1941,7 @@ def make_gui_classes():
             clean_section = Section('03  Diffraction pixel cleaning')
             side.addWidget(clean_section)
             self.clean = W.QCheckBox('Clean burned pixels')
+            self.clean.setToolTip('Replace suspected isolated hot/dead pixels with the local median in the diffraction image and radial profile. Raw data, exports and virtual detector sums are unchanged.')
             clean_section.form.addWidget(self.clean)
             self.threshold = self.fields(clean_section.form, [('Threshold', 8)], False, self.refresh_diff)[0]
             self.threshold.setRange(.1, 1000)
@@ -1754,6 +1964,9 @@ def make_gui_classes():
             self.tone_curve.edited.connect(self.apply_tone_edit)
             self.mode = W.QComboBox()
             self.mode.addItems(['Percentile', 'Intensity'])
+            self.mode.setToolTip('Choose whether Low and High are percentiles of the diffraction intensity distribution (0-100) or absolute intensity values.')
+            self.mode.setItemData(0, 'Percentile: cutoffs follow the intensity distribution of the current diffraction image.', Qt.ItemDataRole.ToolTipRole)
+            self.mode.setItemData(1, 'Intensity: cutoffs are absolute intensity values.', Qt.ItemDataRole.ToolTipRole)
             display_section.form.addWidget(self.mode)
             self.display_fields = self.fields(display_section.form, [('Low', 1), ('High', 99.5), ('Gamma', 1), ('Brightness', 0), ('Contrast', 1)], False, self.refresh_tone)
             for field in self.display_fields[:2]: field.setDecimals(9)
@@ -1773,8 +1986,11 @@ def make_gui_classes():
             result = []
             for i, (name, value) in enumerate(specs):
                 col, row = i%2, (i//2)*2
-                grid.addWidget(self.label(name, 'small'), row, col)
+                label = self.label(name, 'small')
+                label.setToolTip(tooltips[name])
+                grid.addWidget(label, row, col)
                 w = W.QSpinBox() if integer else W.QDoubleSpinBox()
+                w.setToolTip(tooltips[name])
                 w.setRange(0, 2147483647) if integer else w.setRange(-1e15, 1e15)
                 if not integer:
                     w.setDecimals(6)
@@ -1824,11 +2040,24 @@ def make_gui_classes():
             layout.addWidget(self.label(f'{source.path.name}{dims}\nUncompressed size: {gib(size)} | Safe RAM budget: {gib(ram_budget())}', 'dataset', True))
             mode = W.QComboBox()
             mode.addItems(['Automatic (RAM or SSD)', 'Preload into RAM', 'Decompress to local SSD', 'Direct HDF5 access'])
-            layout.addWidget(self.label('Loading mode'))
+            mode.setToolTip('Choose where the data are read from during analysis. RAM and SSD caching decompress once during loading; direct access reads the HDF5 file on demand.')
+            for i, tip in enumerate((
+                'Reuse a persistent SSD cache if available; otherwise use RAM if within the safe memory budget, or SSD if too large.',
+                'Load the entire decompressed dataset into RAM for fast interaction. Requires sufficient available memory.',
+                'Decompress to a local memory-mapped array. Recommended for large network files that do not fit in RAM.',
+                'Read the original HDF5 file on demand. No full cache; repeated calculations may be slow.'
+            )):
+                mode.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+            mode_label = self.label('Loading mode')
+            mode_label.setToolTip(mode.toolTip())
+            layout.addWidget(mode_label)
             layout.addWidget(mode)
-            layout.addWidget(self.label('Local SSD cache folder (choose a local drive, not the network drive):', wrap=True))
+            folder_label = self.label('Local SSD cache folder (choose a local drive, not the network drive):', wrap=True)
+            folder_label.setToolTip(tooltips['Browse'])
+            layout.addWidget(folder_label)
             row = W.QHBoxLayout()
             folder = W.QLineEdit(str(self.cache_directory))
+            folder.setToolTip(tooltips['Browse'])
             def browse():
                 name = W.QFileDialog.getExistingDirectory(dialog, 'Local cache directory', folder.text())
                 if name: folder.setText(name)
@@ -1848,12 +2077,16 @@ def make_gui_classes():
             folder.textChanged.connect(update_space)
             update_space()
             keep = W.QCheckBox('Keep decompressed SSD cache for future sessions')
+            keep.setToolTip('Retain the local decompressed array after closing the dataset so it can be reused later. Uses disk space; remove inactive persistent caches with Cache manager.')
             keep.setChecked(True)
             layout.addWidget(keep)
             radial = W.QCheckBox('Precalculate exact radial integrals at the initial detector center')
+            radial.setToolTip('For RAM/SSD loading, optionally build a radial cache at the initial center and Z slice to speed up radius changes. Uses additional RAM (up to 4 GiB); moving the center or Z invalidates it.')
             layout.addWidget(radial)
             layout.addWidget(self.label('Radial caching is optional, uses extra RAM (up to 4 GiB), and accelerates radius changes only. For volumes it covers the selected Z plane only. If too large, ordinary integration is used.', wrap=True))
             buttons = W.QDialogButtonBox(W.QDialogButtonBox.StandardButton.Ok | W.QDialogButtonBox.StandardButton.Cancel)
+            buttons.button(W.QDialogButtonBox.StandardButton.Ok).setToolTip('Open the dataset using the selected loading options.')
+            buttons.button(W.QDialogButtonBox.StandardButton.Cancel).setToolTip('Cancel opening this dataset.')
             buttons.accepted.connect(dialog.accept)
             buttons.rejected.connect(dialog.reject)
             layout.addWidget(buttons)
